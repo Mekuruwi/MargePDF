@@ -1,9 +1,12 @@
-const { app, BrowserWindow, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, shell } = require("electron");
 const http = require("node:http");
+const https = require("node:https");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const APP_ROOT = path.resolve(__dirname, "..");
+const GITHUB_REPO = "Mekuruwi/MargePDF";
+const LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -21,6 +24,112 @@ const MIME_TYPES = {
 
 let server = null;
 let mainWindow = null;
+
+function parseVersion(raw) {
+  const cleaned = String(raw || "").trim().replace(/^v/i, "").split("-")[0];
+  return cleaned.split(".").map((n) => {
+    const parsed = Number.parseInt(n, 10);
+    return Number.isFinite(parsed) ? parsed : 0;
+  });
+}
+
+function isNewerVersion(candidate, current) {
+  const a = parseVersion(candidate);
+  const b = parseVersion(current);
+  const len = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < len; i++) {
+    const av = a[i] || 0;
+    const bv = b[i] || 0;
+    if (av > bv) return true;
+    if (av < bv) return false;
+  }
+  return false;
+}
+
+function fetchJson(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        headers: {
+          "User-Agent": `MargePDF/${app.getVersion()}`,
+          Accept: "application/vnd.github+json",
+        },
+        timeout: 8000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          body += chunk;
+        });
+        res.on("end", () => {
+          if (status < 200 || status >= 300) {
+            reject(new Error(`GitHub respondeu com status ${status}`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(body));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+    );
+
+    req.on("timeout", () => {
+      req.destroy(new Error("Tempo limite excedido ao verificar atualizações"));
+    });
+    req.on("error", reject);
+  });
+}
+
+async function checkForUpdates() {
+  const currentVersion = app.getVersion();
+  try {
+    const release = await fetchJson(LATEST_RELEASE_API);
+    const latestTag = String(release.tag_name || "").trim();
+    const latestVersion = latestTag.replace(/^v/i, "");
+    const exeAsset = Array.isArray(release.assets)
+      ? release.assets.find((asset) => String(asset.name || "").toLowerCase().endsWith(".exe"))
+      : null;
+
+    return {
+      ok: true,
+      hasUpdate: Boolean(latestVersion && isNewerVersion(latestVersion, currentVersion)),
+      currentVersion,
+      latestVersion: latestVersion || currentVersion,
+      releaseName: release.name || latestTag || `v${currentVersion}`,
+      releaseUrl: release.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`,
+      downloadUrl: exeAsset?.browser_download_url || release.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`,
+      notes: String(release.body || "").trim(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      hasUpdate: false,
+      currentVersion,
+      error: err?.message || "Não foi possível verificar atualizações agora.",
+    };
+  }
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle("app:get-version", () => app.getVersion());
+  ipcMain.handle("app:check-update", () => checkForUpdates());
+  ipcMain.handle("app:open-external", (_event, rawUrl) => {
+    try {
+      const parsed = new URL(String(rawUrl || ""));
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // ignora URL inválida
+    }
+    return false;
+  });
+}
 
 function startStaticServer() {
   return new Promise((resolve, reject) => {
@@ -71,6 +180,7 @@ async function createWindow() {
     backgroundColor: "#eef1f4",
     autoHideMenuBar: true,
     webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -90,6 +200,7 @@ async function createWindow() {
 }
 
 app.whenReady().then(() => {
+  registerIpcHandlers();
   createWindow();
 
   app.on("activate", () => {

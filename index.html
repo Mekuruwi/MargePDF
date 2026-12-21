@@ -39,6 +39,19 @@
     </div>
   </header>
 
+  <div id="updateBanner" class="update-banner" role="status" aria-live="polite" hidden>
+    <div class="update-banner-inner">
+      <div class="update-banner-text">
+        <strong id="updateBannerTitle">Nova versão disponível</strong>
+        <span id="updateBannerSub" class="muted">Uma atualização do MargePDF está pronta para download.</span>
+      </div>
+      <div class="update-banner-actions">
+        <button id="updateDownloadBtn" class="btn btn-primary btn-sm" type="button">Baixar nova versão</button>
+        <button id="updateDismissBtn" class="btn btn-ghost btn-sm" type="button">Depois</button>
+      </div>
+    </div>
+  </div>
+
   <main class="workspace">
     <section class="desk" aria-label="Arquivos para juntar">
       <div id="emptyDropzone" class="dropzone-hero" role="button" tabindex="0" aria-label="Escolher ou soltar arquivos PDF">
@@ -190,6 +203,11 @@
         </button>
 
         <p id="mergeHint" class="merge-hint">Adicione pelo menos 1 arquivo PDF válido para gerar a saída.</p>
+
+        <div class="version-bar">
+          <span id="appVersionLabel" class="muted">Versão local</span>
+          <button id="checkUpdateBtn" class="link-btn" type="button">Verificar atualização</button>
+        </div>
       </div>
     </aside>
   </main>

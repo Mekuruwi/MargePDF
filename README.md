@@ -35,6 +35,21 @@ npm run build:exe
 ```
 O executável portátil é gerado em `dist/MargePDF.exe`.
 
+## Atualizações e publicação de novas versões
+
+O aplicativo desktop verifica automaticamente (e também pelo botão **Verificar atualização**) se existe uma versão mais recente nas [Releases do GitHub](https://github.com/Mekuruwi/MargePDF/releases). Quando encontra uma versão nova, exibe um aviso no topo com link direto para baixar o novo `MargePDF.exe`.
+
+Para lançar uma versão nova automaticamente via GitHub Actions:
+1. Atualize o campo `"version"` no `package.json` (ex.: `1.1.0`).
+2. Faça commit e envie a tag correspondente:
+   ```bash
+   git add package.json
+   git commit -m "chore: release v1.1.0"
+   git tag v1.1.0
+   git push && git push --tags
+   ```
+O workflow `.github/workflows/release.yml` compila o `MargePDF.exe` em um runner Windows e publica a Release automaticamente.
+
 ## Tecnologias
 - HTML, CSS e JavaScript puro (ES Modules)
 - [pdf-lib](https://pdf-lib.js.org/) (mesclagem, rotação, numeração e geração do PDF)

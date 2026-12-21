@@ -60,6 +60,13 @@ const els = {
   pickerCloseBtn: document.getElementById("pickerCloseBtn"),
   pickerCancelBtn: document.getElementById("pickerCancelBtn"),
   pickerApplyBtn: document.getElementById("pickerApplyBtn"),
+  updateBanner: document.getElementById("updateBanner"),
+  updateBannerTitle: document.getElementById("updateBannerTitle"),
+  updateBannerSub: document.getElementById("updateBannerSub"),
+  updateDownloadBtn: document.getElementById("updateDownloadBtn"),
+  updateDismissBtn: document.getElementById("updateDismissBtn"),
+  appVersionLabel: document.getElementById("appVersionLabel"),
+  checkUpdateBtn: document.getElementById("checkUpdateBtn"),
 };
 
 function formatBytes(bytes) {
@@ -1134,3 +1141,100 @@ window.addEventListener("drop", (event) => {
 });
 
 updateSummaryAndControls();
+
+/* Update checker (desktop via IPC, web via GitHub Releases API) */
+const desktopApi = window.margeDesktop || null;
+const RELEASES_LATEST_URL = "https://github.com/Mekuruwi/MargePDF/releases/latest";
+const RELEASES_LATEST_API = "https://api.github.com/repos/Mekuruwi/MargePDF/releases/latest";
+let pendingUpdateUrl = null;
+
+function openUrlSafely(url) {
+  if (!url) return;
+  if (desktopApi?.openExternal) {
+    desktopApi.openExternal(url);
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+function showUpdateBanner(info) {
+  pendingUpdateUrl = info.downloadUrl || info.releaseUrl || RELEASES_LATEST_URL;
+  els.updateBannerTitle.textContent = `Nova versão disponível: v${info.latestVersion}`;
+  els.updateBannerSub.textContent = info.currentVersion
+    ? `Você está na v${info.currentVersion}. Baixe o novo MargePDF.exe para atualizar.`
+    : "Uma nova versão do MargePDF está disponível no GitHub.";
+  els.updateBanner.hidden = false;
+}
+
+async function runUpdateCheck({ silent = false } = {}) {
+  const btn = els.checkUpdateBtn;
+  if (!btn) return;
+  const originalLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Verificando…";
+
+  try {
+    let result;
+    if (desktopApi?.checkForUpdates) {
+      result = await desktopApi.checkForUpdates();
+    } else {
+      const response = await fetch(RELEASES_LATEST_API, {
+        headers: { Accept: "application/vnd.github+json" },
+      });
+      if (!response.ok) throw new Error(`Status ${response.status}`);
+      const release = await response.json();
+      const latestVersion = String(release.tag_name || "").replace(/^v/i, "");
+      const exeAsset = Array.isArray(release.assets)
+        ? release.assets.find((asset) => String(asset.name || "").toLowerCase().endsWith(".exe"))
+        : null;
+      result = {
+        ok: true,
+        hasUpdate: false,
+        latestVersion,
+        releaseUrl: release.html_url || RELEASES_LATEST_URL,
+        downloadUrl: exeAsset?.browser_download_url || release.html_url || RELEASES_LATEST_URL,
+      };
+      if (!silent) {
+        showToast(
+          latestVersion
+            ? `Última versão publicada: v${latestVersion}.`
+            : "Não foi possível identificar a versão mais recente."
+        );
+      }
+      return;
+    }
+
+    if (!result.ok) {
+      if (!silent) showToast(result.error || "Não foi possível verificar atualizações.", "error");
+      return;
+    }
+
+    if (result.hasUpdate) {
+      showUpdateBanner(result);
+      if (!silent) showToast(`Nova versão encontrada: v${result.latestVersion}!`, "success");
+    } else if (!silent) {
+      showToast(`Você já está na versão mais recente (v${result.currentVersion}).`, "success");
+    }
+  } catch {
+    if (!silent) showToast("Sem conexão para verificar atualizações agora.", "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalLabel;
+  }
+}
+
+els.updateDownloadBtn?.addEventListener("click", () => openUrlSafely(pendingUpdateUrl));
+els.updateDismissBtn?.addEventListener("click", () => {
+  els.updateBanner.hidden = true;
+});
+els.checkUpdateBtn?.addEventListener("click", () => runUpdateCheck({ silent: false }));
+
+if (desktopApi?.getVersion) {
+  desktopApi.getVersion().then((version) => {
+    if (version && els.appVersionLabel) {
+      els.appVersionLabel.textContent = `Versão ${version}`;
+    }
+    // Verifica silenciosamente em background ao abrir o app desktop
+    runUpdateCheck({ silent: true });
+  });
+}
