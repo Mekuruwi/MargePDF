@@ -25,11 +25,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build portable executable
-        run: npm run build:exe
+      - name: Build Windows installer and portable executable
+        run: npm run build:all
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/MargePDF.exe
+          files: |
+            dist/MargePDF.exe
+            dist/MargePDF-Setup-*.exe
           generate_release_notes: true

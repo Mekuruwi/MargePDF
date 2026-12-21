@@ -7,7 +7,10 @@
     "start": "node server.mjs",
     "dev": "node server.mjs",
     "desktop": "electron .",
-    "build:exe": "electron-builder --win portable"
+    "build:exe": "electron-builder --win portable",
+    "build:installer": "electron-builder --win nsis",
+    "build:dir": "electron-builder --win dir",
+    "build:all": "electron-builder --win nsis portable"
   },
   "build": {
     "appId": "com.mekuruwi.margepdf",
@@ -23,6 +26,12 @@
     "win": {
       "target": [
         {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
           "target": "portable",
           "arch": [
             "x64"
@@ -30,6 +39,11 @@
         }
       ],
       "artifactName": "MargePDF.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "MargePDF-Setup-${version}.exe"
     }
   },
   "keywords": [],
