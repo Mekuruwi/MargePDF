@@ -1,0 +1,46 @@
+{
+  "name": "margepdf",
+  "version": "1.0.0",
+  "description": "",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node server.mjs",
+    "desktop": "electron .",
+    "build:exe": "electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.mekuruwi.margepdf",
+    "productName": "MargePDF",
+    "files": [
+      "index.html",
+      "styles.css",
+      "app.js",
+      "vendor/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MargePDF.exe"
+    }
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

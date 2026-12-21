@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MargePDF — Juntar PDFs no navegador</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <rect x="4" y="3" width="11" height="14" rx="1.5" stroke="currentColor" stroke-width="1.8" fill="none"/>
+            <rect x="9" y="7" width="11" height="14" rx="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M12 12h5M12 15.5h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1>MargePDF</h1>
+          <p class="brand-sub">Seus arquivos não saem deste navegador</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple hidden>
+        <button id="addFilesBtn" class="btn btn-secondary" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          Adicionar PDFs
+        </button>
+        <button id="clearAllBtn" class="btn btn-ghost" type="button" disabled>Limpar lista</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="desk" aria-label="Arquivos para juntar">
+      <div id="emptyDropzone" class="dropzone-hero" role="button" tabindex="0" aria-label="Escolher ou soltar arquivos PDF">
+        <div class="dropzone-stack" aria-hidden="true">
+          <div class="sheet sheet-back"></div>
+          <div class="sheet sheet-front">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+              <path d="M12 16V4m0 0l-4 4m4-4l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </div>
+        </div>
+        <h2>Arraste seus PDFs para a mesa</h2>
+        <p>Você pode soltar vários arquivos de uma vez, ajustar a ordem, girar páginas e escolher quais intervalos incluir.</p>
+        <button id="heroPickBtn" class="btn btn-primary" type="button">Selecionar arquivos PDF</button>
+      </div>
+
+      <div id="queueSection" class="queue-section" hidden>
+        <div class="queue-toolbar">
+          <div class="queue-meta">
+            <strong id="queueCountLabel">0 arquivos</strong>
+            <span id="queueSubtitle" class="muted">Arraste ou use as setas para definir a ordem</span>
+          </div>
+          <div class="sort-controls" role="group" aria-label="Ordenar arquivos">
+            <span class="sort-label">Ordenar:</span>
+            <button class="chip" type="button" data-sort="name-asc" title="Ordem alfabética (A até Z)">A–Z</button>
+            <button class="chip" type="button" data-sort="name-desc" title="Ordem alfabética inversa (Z até A)">Z–A</button>
+            <button class="chip" type="button" data-sort="size-asc" title="Do menor arquivo para o maior">Menor</button>
+            <button class="chip" type="button" data-sort="size-desc" title="Do maior arquivo para o menor">Maior</button>
+            <button class="chip" type="button" data-sort="date-asc" title="Modificado há mais tempo primeiro">Mais antigos</button>
+            <button class="chip" type="button" data-sort="date-desc" title="Modificado recentemente primeiro">Mais novos</button>
+            <button class="chip" type="button" data-sort="reverse" title="Inverter a ordem atual">Inverter</button>
+          </div>
+        </div>
+
+        <ol id="fileList" class="file-list" aria-label="Ordem dos arquivos PDF"></ol>
+
+        <div id="inlineDropzone" class="dropzone-inline" role="button" tabindex="0">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span>Solte mais PDFs aqui ou clique para adicionar</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="inspector" aria-label="Opções do arquivo final">
+      <div class="inspector-card">
+        <h2 class="inspector-title">Configurar saída</h2>
+
+        <div class="field">
+          <label for="outputName">Nome do arquivo final</label>
+          <div class="input-suffix">
+            <input id="outputName" type="text" value="documentos-unidos" placeholder="documentos-unidos" autocomplete="off">
+            <span>.pdf</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="pageSizeMode">Tamanho das páginas</label>
+          <select id="pageSizeMode">
+            <option value="original">Manter tamanho original de cada PDF</option>
+            <option value="a4-portrait">Padronizar em A4 (Retrato)</option>
+            <option value="a4-landscape">Padronizar em A4 (Paisagem)</option>
+            <option value="letter-portrait">Padronizar em Carta / Letter (Retrato)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="pageNumberMode">Numeração de páginas</label>
+          <select id="pageNumberMode">
+            <option value="none">Sem numeração</option>
+            <option value="simple">Número simples (1, 2, 3)</option>
+            <option value="fraction">Compacta (1 / 12)</option>
+            <option value="full">Completa (Página 1 de 12)</option>
+          </select>
+        </div>
+
+        <div id="pageNumberPositionWrap" class="field" hidden>
+          <label for="pageNumberPosition">Posição da numeração</label>
+          <select id="pageNumberPosition">
+            <option value="bottom-center">Rodapé — centro</option>
+            <option value="bottom-right">Rodapé — direita</option>
+            <option value="bottom-left">Rodapé — esquerda</option>
+          </select>
+        </div>
+
+        <div class="divider"></div>
+
+        <fieldset class="options-group">
+          <legend>Impressão e organização</legend>
+
+          <label class="toggle-row">
+            <input id="blankBetween" type="checkbox">
+            <span>
+              <strong>Página em branco entre arquivos</strong>
+              <small>Separa visualmente cada documento unido</small>
+            </span>
+          </label>
+
+          <label class="toggle-row">
+            <input id="duplexPad" type="checkbox">
+            <span>
+              <strong>Ajustar para frente e verso</strong>
+              <small>Adiciona verso em branco se o arquivo tiver páginas ímpares</small>
+            </span>
+          </label>
+
+          <label class="toggle-row">
+            <input id="addBookmarks" type="checkbox">
+            <span>
+              <strong>Adicionar página de índice</strong>
+              <small>Cria uma capa listando os arquivos e páginas iniciais</small>
+            </span>
+          </label>
+        </fieldset>
+
+        <div class="divider"></div>
+
+        <div class="field">
+          <label for="docTitle">Título nos metadados <span class="optional">(opcional)</span></label>
+          <input id="docTitle" type="text" placeholder="Ex.: Dossiê mensal — Dezembro" autocomplete="off">
+        </div>
+
+        <div class="summary-box" aria-live="polite">
+          <div class="summary-row">
+            <span>Arquivos na fila</span>
+            <strong id="summaryFiles">0</strong>
+          </div>
+          <div class="summary-row">
+            <span>Total de páginas no PDF final</span>
+            <strong id="summaryPages">0</strong>
+          </div>
+          <div class="summary-row">
+            <span>Soma dos originais</span>
+            <strong id="summarySize">0 KB</strong>
+          </div>
+        </div>
+
+        <div id="progressWrap" class="progress-wrap" hidden>
+          <div class="progress-track">
+            <div id="progressBar" class="progress-bar"></div>
+          </div>
+          <p id="progressLabel" class="progress-label">Preparando arquivos…</p>
+        </div>
+
+        <button id="mergeBtn" class="btn btn-primary btn-merge" type="button" disabled>
+          Juntar e baixar PDF
+        </button>
+
+        <p id="mergeHint" class="merge-hint">Adicione pelo menos 1 arquivo PDF válido para gerar a saída.</p>
+      </div>
+    </aside>
+  </main>
+
+  <div id="dragOverlay" class="drag-overlay" aria-hidden="true">
+    <div class="drag-overlay-box">
+      <svg width="32" height="32" viewBox="0 0 24 24" fill="none">
+        <path d="M12 16V4m0 0l-4 4m4-4l4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <strong>Solte os PDFs para adicionar à lista</strong>
+    </div>
+  </div>
+
+  <dialog id="pagePickerDialog" class="picker-dialog" aria-labelledby="pickerTitle">
+    <div class="picker-header">
+      <div>
+        <h2 id="pickerTitle">Selecionar páginas</h2>
+        <p id="pickerSubtitle" class="muted">Clique nas páginas que deseja incluir no PDF final</p>
+      </div>
+      <div class="picker-header-actions">
+        <button id="pickerSelectAll" class="btn btn-ghost btn-sm" type="button">Marcar todas</button>
+        <button id="pickerSelectNone" class="btn btn-ghost btn-sm" type="button">Limpar</button>
+        <button id="pickerCloseBtn" class="icon-btn" type="button" aria-label="Fechar prévia">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div id="pickerGrid" class="picker-grid"></div>
+    <div class="picker-footer">
+      <span id="pickerCount" class="muted">0 páginas selecionadas</span>
+      <div class="picker-footer-actions">
+        <button id="pickerCancelBtn" class="btn btn-secondary" type="button">Cancelar</button>
+        <button id="pickerApplyBtn" class="btn btn-primary" type="button">Aplicar seleção</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="vendor/pdf-lib.min.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
