@@ -1,8 +1,33 @@
+import { indexPageCount, summarizeDocuments } from "./src/document-plan.mjs";
+import { createEditHistory, makePagePlan, outputDocuments } from "./src/editing.mjs";
+import { createPageOrganizer } from "./src/page-organizer.mjs";
+import { createPresets } from "./src/presets.mjs";
+import { initializeTheme } from "./src/theme.mjs";
+import { parsePageRange, formatIndicesToRange } from "./src/page-range.mjs";
+import { createFileItemRenderer } from "./src/file-item.mjs";
+import { createMerger } from "./src/merge.mjs";
+import { createLazyPageRenderer, createPreviewQueue } from "./src/page-previews.mjs";
+
 import * as pdfjsLib from "./vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "./vendor/pdf.worker.min.mjs";
 
+void initializeTheme({
+  root: document.documentElement, select: document.getElementById("themeSelect"),
+  desktop: window.margeDesktop,
+  storage: (() => { try { return window.localStorage; } catch { return null; } })(),
+});
+
+const previewResources = Object.fromEntries(
+  [["cMapUrl", "cmaps"], ["standardFontDataUrl", "standard_fonts"], ["wasmUrl", "wasm"], ["iccUrl", "iccs"]]
+    .map(([key, folder]) => [key, new URL(`./vendor/pdfjs-resources/${folder}/`, import.meta.url).href])
+);
+function loadPreview(bytes) {
+  return pdfjsLib.getDocument({ data: bytes.slice(), ...previewResources, cMapPacked: true });
+}
+
 const { PDFDocument, StandardFonts, rgb, degrees } = window.PDFLib;
+const queueFirstPagePreview = createPreviewQueue(2);
 
 const PAGE_SIZES = {
   "a4-portrait": [595.28, 841.89],
@@ -17,11 +42,19 @@ const state = {
   dropTargetId: null,
   dropAfter: false,
   isMerging: false,
+  isAdding: 0,
+  cancelRequested: false,
+  pagePlan: null,
   pickerItemId: null,
   pickerSelection: new Set(),
 };
 
 const els = {
+  undoBtn: document.getElementById("undoBtn"),
+  redoBtn: document.getElementById("redoBtn"),
+  organizeBtn: document.getElementById("organizeBtn"),
+  planStatus: document.getElementById("planStatus"),
+  cancelMergeBtn: document.getElementById("cancelMergeBtn"),
   fileInput: document.getElementById("fileInput"),
   addFilesBtn: document.getElementById("addFilesBtn"),
   heroPickBtn: document.getElementById("heroPickBtn"),
@@ -69,6 +102,27 @@ const els = {
   checkUpdateBtn: document.getElementById("checkUpdateBtn"),
 };
 
+const history = createEditHistory();
+function recordEdit() { history.record(state); }
+function recordQueueEdit() {
+  recordEdit();
+  if (state.pagePlan) {
+    state.pagePlan = null;
+    showToast("Organização visual removida ao alterar a fila. Use Desfazer para restaurar.");
+  }
+}
+function getDocuments() {
+  return state.pagePlan ? outputDocuments(state.items, state.pagePlan, parsePageRange) : state.items;
+}
+function restoreHistory(direction) {
+  if (state.isMerging || state.isAdding) return;
+  const snapshot = history[direction](state);
+  if (!snapshot) return;
+  state.items = snapshot.items;
+  state.pagePlan = snapshot.pagePlan;
+  renderList();
+}
+
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
   if (bytes < 1024) return `${bytes} B`;
@@ -88,134 +142,19 @@ function showToast(message, type = "info") {
   }, 4200);
 }
 
-/**
- * Converte string de intervalo ("1-3, 5, 7-9") em índices 0-based.
- * Se vazia, retorna todas as páginas [0 .. totalPages - 1].
- */
-function parsePageRange(raw, totalPages) {
-  const cleaned = (raw || "").trim();
-  if (!cleaned) {
-    return {
-      ok: true,
-      indices: Array.from({ length: totalPages }, (_, i) => i),
-      isAll: true,
-    };
-  }
-
-  const normalized = cleaned.toLowerCase();
-  if (normalized === "todas" || normalized === "all" || normalized === "*") {
-    return {
-      ok: true,
-      indices: Array.from({ length: totalPages }, (_, i) => i),
-      isAll: true,
-    };
-  }
-
-  const tokens = cleaned.split(/[,;]+/).map((t) => t.trim()).filter(Boolean);
-  if (!tokens.length) {
-    return { ok: false, error: "Informe um intervalo válido, ex.: 1-3, 5" };
-  }
-
-  const indices = [];
-  for (const token of tokens) {
-    const singleMatch = /^(\d+)$/.exec(token);
-    if (singleMatch) {
-      const p = Number(singleMatch[1]);
-      if (p < 1 || p > totalPages) {
-        return { ok: false, error: `Página ${p} fora do limite (1–${totalPages})` };
-      }
-      indices.push(p - 1);
-      continue;
-    }
-
-    const rangeMatch = /^(\d+)\s*-\s*(\d+)$/.exec(token);
-    if (rangeMatch) {
-      const start = Number(rangeMatch[1]);
-      const end = Number(rangeMatch[2]);
-      if (start < 1 || end < 1 || start > totalPages || end > totalPages) {
-        return { ok: false, error: `Intervalo ${start}-${end} fora do limite (1–${totalPages})` };
-      }
-      const step = start <= end ? 1 : -1;
-      for (let p = start; step > 0 ? p <= end : p >= end; p += step) {
-        indices.push(p - 1);
-      }
-      continue;
-    }
-
-    return { ok: false, error: `Formato inválido: "${token}". Use ex.: 1-3, 5` };
-  }
-
-  if (!indices.length) {
-    return { ok: false, error: "Nenhuma página selecionada" };
-  }
-
-  return { ok: true, indices, isAll: false };
-}
-
-/**
- * Formata um conjunto de índices 0-based em uma string compacta 1-based ("1-3, 5").
- */
-function formatIndicesToRange(indices, totalPages) {
-  const uniqueSorted = [...new Set(indices)].sort((a, b) => a - b);
-  if (uniqueSorted.length === totalPages) return "";
-  if (!uniqueSorted.length) return "";
-
-  const parts = [];
-  let start = uniqueSorted[0];
-  let prev = uniqueSorted[0];
-
-  for (let i = 1; i < uniqueSorted.length; i++) {
-    const cur = uniqueSorted[i];
-    if (cur === prev + 1) {
-      prev = cur;
-      continue;
-    }
-    parts.push(start === prev ? `${start + 1}` : `${start + 1}-${prev + 1}`);
-    start = cur;
-    prev = cur;
-  }
-  parts.push(start === prev ? `${start + 1}` : `${start + 1}-${prev + 1}`);
-  return parts.join(", ");
-}
-
 function getIndexPageCount(itemCount) {
-  if (!els.addBookmarks.checked || itemCount === 0) return 0;
-  // ~28 linhas por página de índice
-  return Math.max(1, Math.ceil(itemCount / 28));
+  const height = (PAGE_SIZES[els.pageSizeMode.value] || [595.28, 841.89])[1];
+  return indexPageCount(itemCount, els.addBookmarks.checked, height);
 }
 
 function computeSummary() {
-  const items = state.items;
-  let totalPages = 0;
-  let totalSize = 0;
-  let hasInvalidRange = false;
-
-  const blankBetween = els.blankBetween.checked;
-  const duplexPad = els.duplexPad.checked;
-
-  items.forEach((item, idx) => {
-    totalSize += item.size;
-    const parsed = parsePageRange(item.rangeText, item.pageCount);
-    if (!parsed.ok) {
-      hasInvalidRange = true;
-      return;
-    }
-    let count = parsed.indices.length;
-    if (duplexPad && count % 2 === 1) count += 1;
-    totalPages += count;
-    if (blankBetween && idx < items.length - 1) totalPages += 1;
-  });
-
-  if (items.length > 0 && !hasInvalidRange) {
-    totalPages += getIndexPageCount(items.length);
-  }
-
-  return {
-    fileCount: items.length,
-    totalPages,
-    totalSize,
-    hasInvalidRange,
-  };
+  const documents = getDocuments();
+  const summary = summarizeDocuments(documents, {
+    blankBetween: els.blankBetween.checked,
+    duplexPad: els.duplexPad.checked,
+    indexPages: getIndexPageCount(documents.length),
+  }, parsePageRange);
+  return { ...summary, fileCount: state.items.length };
 }
 
 function updateSummaryAndControls() {
@@ -225,6 +164,17 @@ function updateSummaryAndControls() {
   els.emptyDropzone.hidden = hasFiles;
   els.queueSection.hidden = !hasFiles;
   els.clearAllBtn.disabled = !hasFiles || state.isMerging;
+  els.undoBtn.disabled = !history.canUndo || state.isMerging || !!state.isAdding;
+  els.redoBtn.disabled = !history.canRedo || state.isMerging || !!state.isAdding;
+  els.organizeBtn.disabled = !hasFiles || summary.hasInvalidRange || state.isMerging || !!state.isAdding;
+  els.planStatus.hidden = !state.pagePlan;
+  document.querySelector(".desk").inert = state.isMerging;
+  document.querySelector(".topbar").inert = state.isMerging;
+  document.querySelectorAll(".inspector-card > :not(#progressWrap)").forEach((element) => {
+    element.inert = state.isMerging;
+  });
+  els.cancelMergeBtn.hidden = !state.isMerging;
+  els.cancelMergeBtn.disabled = !state.isMerging;
 
   els.queueCountLabel.textContent =
     summary.fileCount === 1 ? "1 arquivo" : `${summary.fileCount} arquivos`;
@@ -233,7 +183,7 @@ function updateSummaryAndControls() {
   els.summaryPages.textContent = summary.hasInvalidRange ? "—" : String(summary.totalPages);
   els.summarySize.textContent = formatBytes(summary.totalSize);
 
-  const canMerge = hasFiles && !summary.hasInvalidRange && !state.isMerging;
+  const canMerge = hasFiles && !summary.hasInvalidRange && !state.isMerging && !state.isAdding;
   els.mergeBtn.disabled = !canMerge;
 
   if (!hasFiles) {
@@ -249,240 +199,6 @@ function updateSummaryAndControls() {
   }
 
   els.pageNumberPositionWrap.hidden = els.pageNumberMode.value === "none";
-}
-
-function createItemElement(item, index) {
-  const li = document.createElement("li");
-  li.className = "file-item";
-  li.dataset.id = String(item.id);
-  li.draggable = true;
-
-  // Handle
-  const handle = document.createElement("div");
-  handle.className = "drag-handle";
-  handle.title = "Arrastar para reordenar";
-  handle.setAttribute("aria-hidden", "true");
-  handle.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-    <circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/>
-    <circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/>
-    <circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/>
-  </svg>`;
-
-  // Sequential order badge
-  const badge = document.createElement("span");
-  badge.className = "order-badge";
-  badge.textContent = String(index + 1);
-  badge.title = `Posição ${index + 1} no PDF final`;
-
-  // Thumbnail button (opens visual page picker)
-  const thumbBtn = document.createElement("button");
-  thumbBtn.type = "button";
-  thumbBtn.className = "thumb-wrap";
-  thumbBtn.title = "Ver e selecionar páginas deste PDF";
-  thumbBtn.setAttribute("aria-label", `Selecionar páginas de ${item.name}`);
-
-  if (item.thumbUrl) {
-    const img = document.createElement("img");
-    img.src = item.thumbUrl;
-    img.alt = `Primeira página de ${item.name}`;
-    img.style.transform = item.rotation ? `rotate(${item.rotation}deg)` : "";
-    thumbBtn.appendChild(img);
-  } else {
-    const ph = document.createElement("span");
-    ph.className = "thumb-placeholder";
-    ph.textContent = "PDF";
-    thumbBtn.appendChild(ph);
-  }
-  thumbBtn.addEventListener("click", () => openPagePicker(item.id));
-
-  // Body
-  const body = document.createElement("div");
-  body.className = "file-body";
-
-  const nameRow = document.createElement("div");
-  nameRow.className = "file-name-row";
-  const nameEl = document.createElement("span");
-  nameEl.className = "file-name";
-  nameEl.textContent = item.name;
-  nameEl.title = item.name;
-  nameRow.appendChild(nameEl);
-
-  const meta = document.createElement("div");
-  meta.className = "file-meta";
-  const pageLabel = item.pageCount === 1 ? "1 página" : `${item.pageCount} páginas`;
-  const sizeSpan = document.createElement("span");
-  sizeSpan.textContent = `${pageLabel} · ${formatBytes(item.size)}`;
-  meta.appendChild(sizeSpan);
-
-  if (item.rotation !== 0) {
-    const rotPill = document.createElement("span");
-    rotPill.className = "rotation-pill";
-    rotPill.textContent = `Girado ${item.rotation}°`;
-    meta.appendChild(rotPill);
-  }
-
-  const rangeRow = document.createElement("div");
-  rangeRow.className = "range-row";
-
-  const rangeLabel = document.createElement("label");
-  rangeLabel.htmlFor = `range-${item.id}`;
-  rangeLabel.textContent = "Páginas:";
-
-  const rangeInput = document.createElement("input");
-  rangeInput.id = `range-${item.id}`;
-  rangeInput.type = "text";
-  rangeInput.className = "range-input";
-  rangeInput.placeholder = `1-${item.pageCount} (todas)`;
-  rangeInput.value = item.rangeText;
-  rangeInput.autocomplete = "off";
-
-  const rangeFeedback = document.createElement("span");
-  const initialParse = parsePageRange(item.rangeText, item.pageCount);
-  if (!initialParse.ok) {
-    rangeInput.classList.add("is-invalid");
-    rangeFeedback.className = "range-error";
-    rangeFeedback.textContent = initialParse.error;
-  } else if (!initialParse.isAll) {
-    rangeFeedback.className = "range-summary";
-    const c = initialParse.indices.length;
-    rangeFeedback.textContent = c === 1 ? "1 página selecionada" : `${c} páginas selecionadas`;
-  }
-
-  rangeInput.addEventListener("input", () => {
-    item.rangeText = rangeInput.value;
-    const parsed = parsePageRange(item.rangeText, item.pageCount);
-    if (!parsed.ok) {
-      rangeInput.classList.add("is-invalid");
-      rangeFeedback.className = "range-error";
-      rangeFeedback.textContent = parsed.error;
-    } else {
-      rangeInput.classList.remove("is-invalid");
-      if (parsed.isAll) {
-        rangeFeedback.className = "range-summary";
-        rangeFeedback.textContent = "";
-      } else {
-        rangeFeedback.className = "range-summary";
-        const c = parsed.indices.length;
-        rangeFeedback.textContent = c === 1 ? "1 página selecionada" : `${c} páginas selecionadas`;
-      }
-    }
-    updateSummaryAndControls();
-  });
-
-  const pickPagesBtn = document.createElement("button");
-  pickPagesBtn.type = "button";
-  pickPagesBtn.className = "btn btn-ghost btn-sm";
-  pickPagesBtn.textContent = "Visualizar";
-  pickPagesBtn.addEventListener("click", () => openPagePicker(item.id));
-
-  rangeRow.append(rangeLabel, rangeInput, pickPagesBtn, rangeFeedback);
-  body.append(nameRow, meta, rangeRow);
-
-  // Actions
-  const actions = document.createElement("div");
-  actions.className = "file-actions";
-
-  const moveUpBtn = document.createElement("button");
-  moveUpBtn.type = "button";
-  moveUpBtn.className = "icon-btn";
-  moveUpBtn.title = "Mover para cima";
-  moveUpBtn.setAttribute("aria-label", `Mover ${item.name} para cima`);
-  moveUpBtn.disabled = index === 0;
-  moveUpBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 19V5m0 0l-6 6m6-6l6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  moveUpBtn.addEventListener("click", () => moveItem(index, index - 1));
-
-  const moveDownBtn = document.createElement("button");
-  moveDownBtn.type = "button";
-  moveDownBtn.className = "icon-btn";
-  moveDownBtn.title = "Mover para baixo";
-  moveDownBtn.setAttribute("aria-label", `Mover ${item.name} para baixo`);
-  moveDownBtn.disabled = index === state.items.length - 1;
-  moveDownBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 5v14m0 0l6-6m-6 6l-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  moveDownBtn.addEventListener("click", () => moveItem(index, index + 1));
-
-  const sep = document.createElement("span");
-  sep.className = "action-sep";
-  sep.setAttribute("aria-hidden", "true");
-
-  const rotateBtn = document.createElement("button");
-  rotateBtn.type = "button";
-  rotateBtn.className = "icon-btn";
-  rotateBtn.title = "Girar 90° no sentido horário";
-  rotateBtn.setAttribute("aria-label", `Girar ${item.name} em 90 graus`);
-  rotateBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M21 12a9 9 0 11-2.64-6.36" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M21 3v5h-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  rotateBtn.addEventListener("click", () => {
-    item.rotation = (item.rotation + 90) % 360;
-    renderList();
-  });
-
-  const dupBtn = document.createElement("button");
-  dupBtn.type = "button";
-  dupBtn.className = "icon-btn";
-  dupBtn.title = "Duplicar arquivo na lista";
-  dupBtn.setAttribute("aria-label", `Duplicar ${item.name}`);
-  dupBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
-  dupBtn.addEventListener("click", () => duplicateItem(index));
-
-  const removeBtn = document.createElement("button");
-  removeBtn.type = "button";
-  removeBtn.className = "icon-btn icon-btn-danger";
-  removeBtn.title = "Remover arquivo";
-  removeBtn.setAttribute("aria-label", `Remover ${item.name}`);
-  removeBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M3 6h18M8 6V4h8v2m-9 0l1 14h8l1-14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  removeBtn.addEventListener("click", () => removeItem(item.id));
-
-  actions.append(moveUpBtn, moveDownBtn, sep, rotateBtn, dupBtn, removeBtn);
-
-  // Drag & Drop events for reordering
-  li.addEventListener("dragstart", (event) => {
-    // Evita arrastar enquanto o usuário edita o campo de intervalo
-    if (event.target.closest("input, button")) {
-      event.preventDefault();
-      return;
-    }
-    state.draggingId = item.id;
-    li.classList.add("is-dragging");
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", String(item.id));
-  });
-
-  li.addEventListener("dragend", () => {
-    state.draggingId = null;
-    clearDropIndicators();
-    li.classList.remove("is-dragging");
-  });
-
-  li.addEventListener("dragover", (event) => {
-    if (state.draggingId === null || state.draggingId === item.id) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    const rect = li.getBoundingClientRect();
-    const isAfter = event.clientY > rect.top + rect.height / 2;
-    clearDropIndicators();
-    li.classList.add(isAfter ? "drop-after" : "drop-before");
-    state.dropTargetId = item.id;
-    state.dropAfter = isAfter;
-  });
-
-  li.addEventListener("drop", (event) => {
-    if (state.draggingId === null || state.draggingId === item.id) return;
-    event.preventDefault();
-    const fromIndex = state.items.findIndex((x) => x.id === state.draggingId);
-    const targetIndex = state.items.findIndex((x) => x.id === item.id);
-    if (fromIndex === -1 || targetIndex === -1) return;
-
-    const [moved] = state.items.splice(fromIndex, 1);
-    let insertIndex = state.items.findIndex((x) => x.id === item.id);
-    if (state.dropAfter) insertIndex += 1;
-    state.items.splice(insertIndex, 0, moved);
-
-    state.draggingId = null;
-    clearDropIndicators();
-    renderList();
-  });
-
-  li.append(handle, badge, thumbBtn, body, actions);
-  return li;
 }
 
 function clearDropIndicators() {
@@ -501,6 +217,7 @@ function renderList() {
 
 function moveItem(fromIndex, toIndex) {
   if (toIndex < 0 || toIndex >= state.items.length || fromIndex === toIndex) return;
+  recordQueueEdit();
   const [moved] = state.items.splice(fromIndex, 1);
   state.items.splice(toIndex, 0, moved);
   renderList();
@@ -509,6 +226,7 @@ function moveItem(fromIndex, toIndex) {
 function duplicateItem(index) {
   const src = state.items[index];
   if (!src) return;
+  recordQueueEdit();
   const copy = {
     ...src,
     id: state.nextId++,
@@ -521,6 +239,7 @@ function duplicateItem(index) {
 function removeItem(id) {
   const index = state.items.findIndex((x) => x.id === id);
   if (index === -1) return;
+  recordQueueEdit();
   const [removed] = state.items.splice(index, 1);
   renderList();
   showToast(`Removido: ${removed.name}`);
@@ -528,6 +247,8 @@ function removeItem(id) {
 
 function sortItems(mode) {
   if (state.items.length < 2) return;
+  if (!["name-asc", "name-desc", "size-asc", "size-desc", "date-asc", "date-desc", "reverse"].includes(mode)) return;
+  recordQueueEdit();
   const collator = new Intl.Collator("pt-BR", { numeric: true, sensitivity: "base" });
 
   switch (mode) {
@@ -561,7 +282,7 @@ function sortItems(mode) {
 async function renderFirstPageThumbnail(bytes) {
   let loadingTask = null;
   try {
-    loadingTask = pdfjsLib.getDocument({ data: bytes.slice() });
+    loadingTask = loadPreview(bytes);
     const pdf = await loadingTask.promise;
     const page = await pdf.getPage(1);
     const viewport = page.getViewport({ scale: 0.35 });
@@ -586,7 +307,9 @@ async function renderFirstPageThumbnail(bytes) {
 
 async function addFiles(fileList) {
   const files = Array.from(fileList || []);
-  if (!files.length) return;
+  if (!files.length || state.isMerging) return;
+  state.isAdding++;
+  updateSummaryAndControls();
 
   let added = 0;
   let skipped = 0;
@@ -632,11 +355,12 @@ async function addFiles(fileList) {
         rotation: 0,
         thumbUrl: null,
       };
+      if (!added) recordQueueEdit();
       state.items.push(item);
       added++;
 
       // Gera miniatura em segundo plano para manter a interface responsiva
-      renderFirstPageThumbnail(bytes).then((url) => {
+      queueFirstPagePreview(() => state.items.includes(item) ? renderFirstPageThumbnail(bytes) : null).then((url) => {
         if (!url) return;
         item.thumbUrl = url;
         const imgHost = els.fileList.querySelector(`.file-item[data-id="${item.id}"] .thumb-wrap`);
@@ -670,12 +394,18 @@ async function addFiles(fileList) {
       "error"
     );
   }
+  state.isAdding--;
+  updateSummaryAndControls();
 }
 
 /* Visual Page Picker */
 let activePickerTask = null;
+let activePreviews = null;
+let pickerGeneration = 0;
 
 async function destroyActivePickerTask() {
+  activePreviews?.dispose();
+  activePreviews = null;
   if (activePickerTask) {
     const task = activePickerTask;
     activePickerTask = null;
@@ -693,6 +423,7 @@ async function openPagePicker(itemId) {
   const item = state.items.find((x) => x.id === itemId);
   if (!item) return;
 
+  const generation = ++pickerGeneration;
   state.pickerItemId = itemId;
   const parsed = parsePageRange(item.rangeText, item.pageCount);
   state.pickerSelection = new Set(
@@ -707,16 +438,18 @@ async function openPagePicker(itemId) {
 
   try {
     await destroyActivePickerTask();
-    const loadingTask = pdfjsLib.getDocument({ data: item.bytes.slice() });
+    if (generation !== pickerGeneration) return;
+    const loadingTask = loadPreview(item.bytes);
     activePickerTask = loadingTask;
     const pdf = await loadingTask.promise;
 
-    if (state.pickerItemId !== itemId) return;
+    if (generation !== pickerGeneration) return;
 
     els.pickerGrid.innerHTML = "";
-    const maxPreviewPages = Math.min(pdf.numPages, 120);
+    const previews = createLazyPageRenderer(pdf, els.pickerGrid, item.rotation);
+    activePreviews = previews;
 
-    for (let pageNum = 1; pageNum <= maxPreviewPages; pageNum++) {
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
       if (state.pickerItemId !== itemId) return;
       const idx = pageNum - 1;
       const card = document.createElement("button");
@@ -747,22 +480,10 @@ async function openPagePicker(itemId) {
 
       els.pickerGrid.appendChild(card);
 
-      // Renderiza em sequência leve para não travar o diálogo
-      const page = await pdf.getPage(pageNum);
-      const viewport = page.getViewport({ scale: 0.32, rotation: (page.rotate + item.rotation) % 360 });
-      canvas.width = Math.max(1, Math.round(viewport.width));
-      canvas.height = Math.max(1, Math.round(viewport.height));
-      await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
-    }
-
-    if (pdf.numPages > maxPreviewPages) {
-      const note = document.createElement("p");
-      note.className = "muted";
-      note.style.cssText = "grid-column:1/-1;text-align:center;font-size:12.5px;";
-      note.textContent = `Mostrando as primeiras ${maxPreviewPages} de ${pdf.numPages} páginas. Para páginas além desse limite, use o campo "Páginas:".`;
-      els.pickerGrid.appendChild(note);
+      previews.observe(canvas, pageNum);
     }
   } catch (err) {
+    if (generation !== pickerGeneration) return;
     console.error(err);
     els.pickerGrid.innerHTML = `<p class="muted" style="grid-column:1/-1;text-align:center;">Não foi possível renderizar a prévia deste arquivo.</p>`;
   }
@@ -776,262 +497,84 @@ function updatePickerCount() {
 }
 
 async function closePagePicker() {
+  ++pickerGeneration;
   els.pickerDialog.close();
   state.pickerItemId = null;
   await destroyActivePickerTask();
 }
 
-/* PDF Merge */
-function setProgress(percent, label) {
-  els.progressWrap.hidden = false;
-  els.progressBar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
-  els.progressLabel.textContent = label;
+const createItemElement = createFileItemRenderer({
+  state, els, formatBytes, parsePageRange, openPagePicker, moveItem,
+  duplicateItem, removeItem, clearDropIndicators, renderList, recordQueueEdit,
+});
+const mergePdfs = createMerger({
+  PDFDocument, StandardFonts, rgb, degrees, PAGE_SIZES, state, els,
+  computeSummary, updateSummaryAndControls, showToast, parsePageRange, getIndexPageCount, getDocuments,
+});
+
+const organizer = createPageOrganizer({
+  dialog: document.getElementById("organizerDialog"),
+  grid: document.getElementById("organizerGrid"),
+  count: document.getElementById("organizerCount"),
+  apply: document.getElementById("organizerApply"),
+  cancel: document.getElementById("organizerCancel"),
+  loadPdf: loadPreview, createPreviews: createLazyPageRenderer,
+  onApply(plan) {
+    recordEdit();
+    state.pagePlan = plan;
+    renderList();
+    showToast("Organização aplicada.", "success");
+  },
+});
+const presetControls = Object.fromEntries(
+  ["pageSizeMode", "pageNumberMode", "pageNumberPosition", "blankBetween", "duplexPad", "addBookmarks"]
+    .map((key) => [key, els[key]])
+);
+const desktopPresetStore = window.margeDesktop?.readPresets ? window.margeDesktop : null;
+let initialPresets;
+let presetWrites = Promise.resolve();
+if (desktopPresetStore) {
+  try { initialPresets = await desktopPresetStore.readPresets(); }
+  catch { initialPresets = []; showToast("Não foi possível carregar as predefinições salvas.", "error"); }
 }
-
-function sanitizeFilename(name) {
-  const trimmed = (name || "").trim().replace(/\.pdf$/i, "");
-  const clean = trimmed.replace(/[<>:"/\\|?*\x00-\x1f]/g, "-").trim();
-  return clean || "documentos-unidos";
-}
-
-function truncateText(text, maxChars) {
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars - 1)}…`;
-}
-
-async function addIndexPages(mergedDoc, entries, font, boldFont, defaultSize) {
-  const [pageW, pageH] = defaultSize || [595.28, 841.89];
-  const marginX = 52;
-  const topY = pageH - 64;
-  const rowHeight = 22;
-  const rowsPerPage = Math.max(10, Math.floor((topY - 80) / rowHeight));
-  const totalIndexPages = Math.max(1, Math.ceil(entries.length / rowsPerPage));
-
-  const pages = [];
-  for (let p = 0; p < totalIndexPages; p++) {
-    const page = mergedDoc.addPage([pageW, pageH]);
-    pages.push(page);
-
-    page.drawText(p === 0 ? "Índice de documentos" : "Índice de documentos (cont.)", {
-      x: marginX,
-      y: topY,
-      size: p === 0 ? 19 : 14,
-      font: boldFont,
-      color: rgb(0.09, 0.13, 0.19),
-    });
-
-    page.drawLine({
-      start: { x: marginX, y: topY - 14 },
-      end: { x: pageW - marginX, y: topY - 14 },
-      thickness: 1,
-      color: rgb(0.83, 0.85, 0.89),
-    });
-
-    const slice = entries.slice(p * rowsPerPage, (p + 1) * rowsPerPage);
-    let y = topY - 40;
-    slice.forEach((entry, idx) => {
-      const globalIdx = p * rowsPerPage + idx + 1;
-      const title = truncateText(`${globalIdx}. ${entry.name}`, 62);
-      const startLabel = `Pág. ${entry.startPage}`;
-      const startWidth = font.widthOfTextAtSize(startLabel, 10.5);
-
-      page.drawText(title, {
-        x: marginX,
-        y,
-        size: 10.5,
-        font,
-        color: rgb(0.16, 0.21, 0.28),
-      });
-      page.drawText(startLabel, {
-        x: pageW - marginX - startWidth,
-        y,
-        size: 10.5,
-        font: boldFont,
-        color: rgb(0.12, 0.34, 0.63),
-      });
-      y -= rowHeight;
-    });
-  }
-
-  return pages;
-}
-
-async function mergePdfs() {
-  if (!state.items.length || state.isMerging) return;
-
-  const summary = computeSummary();
-  if (summary.hasInvalidRange) {
-    showToast("Corrija os intervalos de páginas inválidos antes de juntar.", "error");
-    return;
-  }
-
-  state.isMerging = true;
-  updateSummaryAndControls();
-  setProgress(5, "Iniciando documento final…");
-
-  try {
-    const mergedDoc = await PDFDocument.create();
-    const docTitle = els.docTitle.value.trim();
-    if (docTitle) mergedDoc.setTitle(docTitle);
-    mergedDoc.setProducer("MargePDF (navegador)");
-    mergedDoc.setCreator("MargePDF");
-
-    const font = await mergedDoc.embedFont(StandardFonts.Helvetica);
-    const boldFont = await mergedDoc.embedFont(StandardFonts.HelveticaBold);
-
-    const pageSizeMode = els.pageSizeMode.value;
-    const targetSize = PAGE_SIZES[pageSizeMode] || null;
-    const blankBetween = els.blankBetween.checked;
-    const duplexPad = els.duplexPad.checked;
-    const wantIndex = els.addBookmarks.checked;
-    const pageNumberMode = els.pageNumberMode.value;
-    const pageNumberPosition = els.pageNumberPosition.value;
-
-    // Pré-calcula páginas iniciais para o índice
-    const indexPageCount = wantIndex ? getIndexPageCount(state.items.length) : 0;
-    const indexEntries = [];
-    let runningPage = indexPageCount + 1;
-
-    const plannedItems = state.items.map((item, idx) => {
-      const parsed = parsePageRange(item.rangeText, item.pageCount);
-      indexEntries.push({ name: item.name, startPage: runningPage });
-      let count = parsed.indices.length;
-      if (duplexPad && count % 2 === 1) count += 1;
-      runningPage += count;
-      if (blankBetween && idx < state.items.length - 1) runningPage += 1;
-      return { item, indices: parsed.indices };
-    });
-
-    if (wantIndex) {
-      setProgress(10, "Gerando página de índice…");
-      await addIndexPages(mergedDoc, indexEntries, font, boldFont, targetSize);
-    }
-
-    for (let i = 0; i < plannedItems.length; i++) {
-      const { item, indices } = plannedItems[i];
-      const pct = 12 + Math.round(((i + 0.5) / plannedItems.length) * 72);
-      setProgress(pct, `Adicionando (${i + 1}/${plannedItems.length}): ${item.name}`);
-
-      const srcDoc = await PDFDocument.load(item.bytes);
-
-      if (!targetSize) {
-        const copiedPages = await mergedDoc.copyPages(srcDoc, indices);
-        for (const page of copiedPages) {
-          if (item.rotation) {
-            const currentRot = page.getRotation().angle || 0;
-            page.setRotation(degrees((currentRot + item.rotation) % 360));
-          }
-          mergedDoc.addPage(page);
-        }
-      } else {
-        const [targetW, targetH] = targetSize;
-        for (const pageIndex of indices) {
-          const srcPage = srcDoc.getPage(pageIndex);
-          const embedded = await mergedDoc.embedPage(srcPage);
-          const newPage = mergedDoc.addPage([targetW, targetH]);
-          const srcRot = ((srcPage.getRotation().angle || 0) + item.rotation) % 360;
-          const isQuarterTurn = srcRot === 90 || srcRot === 270;
-
-          const drawW = isQuarterTurn ? embedded.height : embedded.width;
-          const drawH = isQuarterTurn ? embedded.width : embedded.height;
-          const scale = Math.min((targetW - 24) / drawW, (targetH - 24) / drawH);
-          const w = embedded.width * scale;
-          const h = embedded.height * scale;
-
-          // Calcula origem para manter o conteúdo centralizado mesmo após rotação
-          let x = (targetW - w) / 2;
-          let y = (targetH - h) / 2;
-          if (srcRot === 90) {
-            x = (targetW + h) / 2;
-            y = (targetH - w) / 2;
-          } else if (srcRot === 180) {
-            x = (targetW + w) / 2;
-            y = (targetH + h) / 2;
-          } else if (srcRot === 270) {
-            x = (targetW - h) / 2;
-            y = (targetH + w) / 2;
-          }
-
-          newPage.drawPage(embedded, {
-            x,
-            y,
-            width: w,
-            height: h,
-            rotate: degrees(srcRot),
-          });
-        }
-      }
-
-      const addedCount = indices.length;
-      const lastPage = mergedDoc.getPage(mergedDoc.getPageCount() - 1);
-      const blankSize = targetSize || [lastPage.getWidth(), lastPage.getHeight()];
-
-      if (duplexPad && addedCount % 2 === 1) {
-        mergedDoc.addPage(blankSize);
-      }
-
-      if (blankBetween && i < plannedItems.length - 1) {
-        mergedDoc.addPage(blankSize);
-      }
-    }
-
-    if (pageNumberMode !== "none") {
-      setProgress(88, "Aplicando numeração de páginas…");
-      const allPages = mergedDoc.getPages();
-      const total = allPages.length;
-      allPages.forEach((page, idx) => {
-        const num = idx + 1;
-        let text = String(num);
-        if (pageNumberMode === "fraction") text = `${num} / ${total}`;
-        if (pageNumberMode === "full") text = `Página ${num} de ${total}`;
-
-        const fontSize = 9.5;
-        const textWidth = font.widthOfTextAtSize(text, fontSize);
-        const pageW = page.getWidth();
-        let x = (pageW - textWidth) / 2;
-        if (pageNumberPosition === "bottom-right") x = pageW - textWidth - 28;
-        if (pageNumberPosition === "bottom-left") x = 28;
-
-        page.drawText(text, {
-          x,
-          y: 18,
-          size: fontSize,
-          font,
-          color: rgb(0.32, 0.38, 0.46),
-        });
-      });
-    }
-
-    setProgress(95, "Finalizando arquivo PDF…");
-    const pdfBytes = await mergedDoc.save();
-    const blob = new Blob([pdfBytes], { type: "application/pdf" });
-    const url = URL.createObjectURL(blob);
-    const filename = `${sanitizeFilename(els.outputName.value)}.pdf`;
-
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-
-    setProgress(100, `Pronto! Download iniciado: ${filename}`);
-    showToast(`PDF gerado com sucesso: ${filename}`, "success");
-  } catch (err) {
-    console.error("Erro ao juntar PDFs:", err);
-    showToast("Ocorreu um erro ao gerar o PDF. Tente novamente.", "error");
-    els.progressWrap.hidden = true;
-  } finally {
-    state.isMerging = false;
-    updateSummaryAndControls();
-    window.setTimeout(() => {
-      if (!state.isMerging) els.progressWrap.hidden = true;
-    }, 2600);
-  }
-}
+const presets = createPresets({
+  select: document.getElementById("presetSelect"),
+  save: document.getElementById("savePresetBtn"),
+  remove: document.getElementById("deletePresetBtn"),
+  form: document.getElementById("presetForm"),
+  name: document.getElementById("presetName"),
+  cancel: document.getElementById("presetCancel"),
+  controls: presetControls, onChange: updateSummaryAndControls, notify: showToast,
+  initialPresets,
+  savePresets: desktopPresetStore ? (values) => {
+    const write = presetWrites.catch(() => {}).then(() => desktopPresetStore.writePresets(values));
+    presetWrites = write;
+    return write;
+  } : undefined,
+});
 
 /* Wire up events */
+els.undoBtn.addEventListener("click", () => restoreHistory("undo"));
+els.redoBtn.addEventListener("click", () => restoreHistory("redo"));
+els.organizeBtn.addEventListener("click", () => {
+  if (state.isMerging || state.isAdding) return;
+  const plan = state.pagePlan ?? makePagePlan(state.items, parsePageRange);
+  void organizer.open(state.items, plan);
+});
+els.cancelMergeBtn.addEventListener("click", () => {
+  state.cancelRequested = true;
+  els.cancelMergeBtn.disabled = true;
+  els.progressLabel.textContent = "Cancelando processamento…";
+});
+window.addEventListener("keydown", (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || state.isMerging ||
+      document.querySelector("dialog[open]") || event.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  const key = event.key.toLowerCase();
+  if (key === "z" || key === "y") {
+    event.preventDefault();
+    restoreHistory(key === "y" || event.shiftKey ? "redo" : "undo");
+  }
+});
 function openFilePicker() {
   els.fileInput.value = "";
   els.fileInput.click();
@@ -1061,6 +604,7 @@ els.fileInput.addEventListener("change", () => addFiles(els.fileInput.files));
 
 els.clearAllBtn.addEventListener("click", () => {
   if (!state.items.length) return;
+  recordQueueEdit();
   state.items = [];
   renderList();
   showToast("Lista limpa.");
@@ -1070,9 +614,10 @@ document.querySelectorAll("[data-sort]").forEach((btn) => {
   btn.addEventListener("click", () => sortItems(btn.dataset.sort));
 });
 
-[els.pageNumberMode, els.blankBetween, els.duplexPad, els.addBookmarks].forEach((control) => {
-  control.addEventListener("change", updateSummaryAndControls);
+[els.pageNumberMode, els.pageSizeMode, els.blankBetween, els.duplexPad, els.addBookmarks].forEach((control) => {
+  control.addEventListener("change", () => { presets.markCustom(); updateSummaryAndControls(); });
 });
+els.pageNumberPosition.addEventListener("change", () => presets.markCustom());
 
 els.mergeBtn.addEventListener("click", mergePdfs);
 
@@ -1094,6 +639,7 @@ els.pickerSelectNone.addEventListener("click", () => {
 els.pickerApplyBtn.addEventListener("click", () => {
   const item = state.items.find((x) => x.id === state.pickerItemId);
   if (item && state.pickerSelection.size > 0) {
+    recordQueueEdit();
     item.rangeText = formatIndicesToRange([...state.pickerSelection], item.pageCount);
     renderList();
   }

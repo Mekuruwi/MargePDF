@@ -19,6 +19,8 @@ const MIME_TYPES = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".wasm": "application/wasm",
   ".pdf": "application/pdf",
 };
 
@@ -116,6 +118,30 @@ async function checkForUpdates() {
 }
 
 function registerIpcHandlers() {
+  const presetFile = path.join(app.getPath("userData"), "presets.json");
+  const themeFile = path.join(app.getPath("userData"), "theme.txt");
+  ipcMain.handle("app:read-theme", async () => {
+    try { return await fs.promises.readFile(themeFile, "utf8"); }
+    catch (error) { if (error.code === "ENOENT") return "system"; throw error; }
+  });
+  ipcMain.handle("app:write-theme", async (_event, theme) => {
+    if (!["system", "light", "dark"].includes(theme)) throw new TypeError("Tema inválido");
+    await fs.promises.mkdir(path.dirname(themeFile), { recursive: true });
+    await fs.promises.writeFile(themeFile, theme, "utf8");
+  });
+  ipcMain.handle("app:read-presets", async () => {
+    try {
+      return JSON.parse(await fs.promises.readFile(presetFile, "utf8"));
+    } catch (error) {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    }
+  });
+  ipcMain.handle("app:write-presets", async (_event, presets) => {
+    if (!Array.isArray(presets)) throw new TypeError("Predefinições inválidas");
+    await fs.promises.mkdir(path.dirname(presetFile), { recursive: true });
+    await fs.promises.writeFile(presetFile, JSON.stringify(presets), "utf8");
+  });
   ipcMain.handle("app:get-version", () => app.getVersion());
   ipcMain.handle("app:check-update", () => checkForUpdates());
   ipcMain.handle("app:open-external", (_event, rawUrl) => {

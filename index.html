@@ -3,10 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
   <title>MargePDF — Juntar PDFs no navegador</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -27,6 +25,14 @@
       </div>
 
       <div class="topbar-actions">
+        <label class="theme-control" for="themeSelect">
+          <span>Tema</span>
+          <select id="themeSelect">
+            <option value="system">Automático</option>
+            <option value="light">Claro</option>
+            <option value="dark">Escuro</option>
+          </select>
+        </label>
         <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple hidden>
         <button id="addFilesBtn" class="btn btn-secondary" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -34,6 +40,8 @@
           </svg>
           Adicionar PDFs
         </button>
+        <button id="undoBtn" class="btn btn-ghost" type="button" disabled>Desfazer</button>
+        <button id="redoBtn" class="btn btn-ghost" type="button" disabled>Refazer</button>
         <button id="clearAllBtn" class="btn btn-ghost" type="button" disabled>Limpar lista</button>
       </div>
     </div>
@@ -74,6 +82,8 @@
           <div class="queue-meta">
             <strong id="queueCountLabel">0 arquivos</strong>
             <span id="queueSubtitle" class="muted">Arraste ou use as setas para definir a ordem</span>
+            <button id="organizeBtn" class="btn btn-secondary btn-sm" type="button">Organizar páginas</button>
+            <span id="planStatus" class="muted" hidden>Ordem de páginas personalizada</span>
           </div>
           <div class="sort-controls" role="group" aria-label="Ordenar arquivos">
             <span class="sort-label">Ordenar:</span>
@@ -101,6 +111,21 @@
     <aside class="inspector" aria-label="Opções do arquivo final">
       <div class="inspector-card">
         <h2 class="inspector-title">Configurar saída</h2>
+
+        <div class="field">
+          <label for="presetSelect">Predefinições</label>
+          <select id="presetSelect"></select>
+          <div class="preset-actions">
+            <button id="savePresetBtn" class="btn btn-ghost btn-sm" type="button">Salvar atual</button>
+            <button id="deletePresetBtn" class="btn btn-ghost btn-sm" type="button" disabled>Excluir salva</button>
+          </div>
+          <form id="presetForm" hidden>
+            <label for="presetName">Nome da predefinição</label>
+            <input id="presetName" maxlength="60" required>
+            <button class="btn btn-secondary btn-sm" type="submit">Salvar</button>
+            <button id="presetCancel" class="btn btn-ghost btn-sm" type="button">Cancelar</button>
+          </form>
+        </div>
 
         <div class="field">
           <label for="outputName">Nome do arquivo final</label>
@@ -196,6 +221,7 @@
             <div id="progressBar" class="progress-bar"></div>
           </div>
           <p id="progressLabel" class="progress-label">Preparando arquivos…</p>
+          <button id="cancelMergeBtn" class="btn btn-secondary btn-sm" type="button">Cancelar processamento</button>
         </div>
 
         <button id="mergeBtn" class="btn btn-primary btn-merge" type="button" disabled>
@@ -244,6 +270,24 @@
       <div class="picker-footer-actions">
         <button id="pickerCancelBtn" class="btn btn-secondary" type="button">Cancelar</button>
         <button id="pickerApplyBtn" class="btn btn-primary" type="button">Aplicar seleção</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="organizerDialog" class="picker-dialog organizer-dialog" aria-labelledby="organizerTitle">
+    <div class="picker-header">
+      <div>
+        <h2 id="organizerTitle">Organizar páginas</h2>
+        <p class="muted">Arraste as páginas ou use os botões para mover, girar e remover.</p>
+      </div>
+    </div>
+    <p class="organizer-note muted">Cada sequência contínua do mesmo arquivo e rotação conta como um documento para o índice e os separadores.</p>
+    <div id="organizerGrid" class="organizer-grid"></div>
+    <div class="picker-footer">
+      <span id="organizerCount" class="muted"></span>
+      <div class="picker-footer-actions">
+        <button id="organizerCancel" class="btn btn-secondary" type="button">Cancelar</button>
+        <button id="organizerApply" class="btn btn-primary" type="button">Aplicar organização</button>
       </div>
     </div>
   </dialog>

@@ -55,3 +55,33 @@ O workflow `.github/workflows/release.yml` compila o `MargePDF.exe` em um runner
 - [pdf-lib](https://pdf-lib.js.org/) (mesclagem, rotação, numeração e geração do PDF)
 - [PDF.js](https://mozilla.github.io/pdf.js/) (miniaturas e prévia visual das páginas)
 - [Electron](https://www.electronjs.org/) + `electron-builder` (empacotamento `.exe`)
+
+## Tema e uso offline
+
+O seletor **Tema** oferece as opções Claro, Escuro e Automático. A escolha
+é salva localmente. No modo Automático, a interface acompanha a preferência
+do sistema.
+
+A fonte Plus Jakarta Sans e os recursos de prévia do PDF.js estão incluídos
+em `vendor/`. A licença da fonte está em `vendor/fonts/OFL.txt` e os avisos
+dos recursos do PDF.js acompanham seus respectivos diretórios. A verificação
+de atualizações no GitHub precisa de conexão com a internet.
+
+## Organização e preferências
+
+- Use **Organizar páginas** para mover páginas entre arquivos, girar ou remover páginas. Os botões também permitem reordenar pelo teclado.
+- **Desfazer** e **Refazer** restauram alterações na fila e na organização. Os atalhos são `Ctrl+Z` e `Ctrl+Y` ou `Ctrl+Shift+Z`.
+- Alterar a fila de arquivos após aplicar a organização remove a organização visual. Use **Desfazer** para recuperá-la.
+- Para o índice, separadores e frente e verso, cada sequência contínua do mesmo arquivo e rotação é tratada como um documento.
+- **Cancelar processamento** interrompe a geração nos pontos de verificação. Uma operação individual do PDF pode levar algum tempo para terminar.
+- As predefinições de saída podem ser salvas e excluídas. As personalizadas ficam no armazenamento local do navegador ou na pasta de dados do aplicativo desktop.
+
+## Desenvolvimento
+
+Execute os testes automatizados com `npm test`. Eles cobrem intervalos,
+planejamento de páginas, mesclagem, cancelamento, histórico, predefinições
+e carregamento de prévias.
+
+Os módulos em `src/` separam a interface da fila, a mesclagem, o cálculo de
+páginas, a organização e as prévias. A prévia visual renderiza páginas
+próximas à área visível conforme a rolagem e libera os canvases fora dessa área.
